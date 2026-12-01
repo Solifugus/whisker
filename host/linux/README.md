@@ -62,6 +62,10 @@ wherever SDL does.
   by `tools/sdl-cross.sh windows`) into `/tmp/whisker-host/windows/` —
   `whisker-code.exe`, `whisker-form.exe` and the rest, each one file with
   SDL inside. Copy one to Windows 10 (1903 or later) and run it.
+- **The browser host and `whisker-client`** build for Windows too
+  (`whisker-code-web.exe`, `whisker-client.exe`, console programs). The
+  client's `--ssh` is not there yet; an `ssh -L` tunnel and the port work.
+  Saved places are in `%APPDATA%\whisker\places`.
 - **macOS**, built on the Mac: `brew install sdl2 pkg-config`, whisker and
   RV-9 checked out side by side (or `RV9=` naming RV-9), then `./run.sh
   --code` as here. Cmd is Ctrl (Cmd-S saves); Option types, as a Mac's does.

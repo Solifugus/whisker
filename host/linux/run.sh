@@ -149,6 +149,17 @@ if [[ "${1:-}" == "--test" ]]; then
 		if grep -aq 'activeCodePage.*UTF-8' "$WOUT/whisker-code.exe" && ! grep -aq activeCodePage "$WOUT/dynamic.exe"; then
 			echo "ok    and carries the manifest: file names in UTF-8 (the control: one built without it does not)"
 		else echo "FAIL  the UTF-8 manifest is not in whisker-code.exe"; exit 1; fi
+		# step 2: the browser host and the client, on Winsock -- console
+		# programs, since each says where it is on the terminal
+		for P in demo input edit floor dock tabs form code; do
+			x86_64-w64-mingw32-gcc -O2 -s -Wall -Wextra -Werror -static -mconsole -o "$WOUT/whisker-$P-web.exe" \
+				"$HERE/$P.c" "$HERE/../web/host_web.c" "$WOUT/res.o" -I"$HERE" -I"$ROOT/src" -lws2_32 -lbcrypt \
+				|| { echo "FAIL  $P.c does not build for Windows' browser host"; exit 1; }
+		done
+		x86_64-w64-mingw32-gcc -O2 -s -Wall -Wextra -Werror -static -mconsole -o "$WOUT/whisker-client.exe" \
+			"$HERE/client.c" "$HERE/host_sdl.c" "$OUT/raster.c" "${FONT[@]}" "$WOUT/res.o" "${WINC[@]}" "${WLIBS[@]}" \
+			-lws2_32 -lbcrypt || { echo "FAIL  whisker-client does not build for Windows"; exit 1; }
+		echo "ok    the browser host (every program) and whisker-client build for Windows, on Winsock, under -Werror"
 		x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -static -mconsole -o "$WOUT/selftest.exe" "$HERE/selftest.c" \
 			"$OUT/raster.c" "${FONT[@]}" "$WOUT/res.o" "${WINC[@]}" "${WLIBS[@]}"
 		if command -v wine >/dev/null; then
@@ -166,6 +177,19 @@ if [[ "${1:-}" == "--test" ]]; then
 			if grep -q 'opened café.bas' <<<"$W1" && ! grep -q 'opened café.bas' <<<"$W0"; then
 				echo "ok    whisker-code.exe opens café.bas under Wine (the control: without the manifest it cannot)"
 			else echo "FAIL  café.bas on Windows: [$W1] / control [$W0]"; exit 1; fi
+			# step 2 under Wine: the same suites the Linux programs pass, the
+			# Windows programs in their place (their places file has no mode)
+			for E in whisker-code-web whisker-form-web whisker-client; do
+				printf '#!/bin/sh\nWINEDEBUG=-all exec wine "%s" "$@"\n' "$WOUT/$E.exe" > "$WOUT/$E"
+				chmod +x "$WOUT/$E"
+			done
+			python3 "$HERE/../web/form.py" "$WOUT/whisker-form-web" > "$WOUT/form.out" 2>&1 \
+				|| { echo "FAIL  form.py, Windows' browser host under Wine:"; grep FAIL "$WOUT/form.out"; exit 1; }
+			for T in review4 keys review5; do
+				WHISKER_WINE=1 python3 "$HERE/../web/$T.py" "$WOUT/whisker-code-web" "$WOUT/whisker-client" > "$WOUT/$T.out" 2>&1 \
+					|| { echo "FAIL  $T.py, Windows' programs under Wine:"; grep FAIL "$WOUT/$T.out"; exit 1; }
+			done
+			echo "ok    under Wine, Windows' browser host and client pass form.py, review4.py, keys.py and review5.py ($(cat "$WOUT"/{form,review4,keys,review5}.out | grep -c '^ok') checks)"
 		else
 			echo "      no wine: the Windows programs were built, not run"
 		fi
@@ -179,8 +203,10 @@ if [[ "${1:-}" == "--test" ]]; then
 					-I"$OUT/stub" -I"$OUT" -I"$HERE" -I"$ROOT/src" -I"$MH" "$HERE/$F.c" \
 					|| { echo "FAIL  $F.c does not compile for $TG"; exit 1; }
 			done
+			zig cc -target $TG -c -o "$OUT/mac-host_web.o" -O2 -Wall -Wextra -Werror -I"$HERE" -I"$ROOT/src" \
+				"$HERE/../web/host_web.c" || { echo "FAIL  host_web.c does not compile for $TG"; exit 1; }
 		done
-		echo "ok    every window program and the client compile for macOS, Apple silicon and Intel, under -Werror (not linked: no SDK here)"
+		echo "ok    every window program, the client and the browser host compile for macOS, Apple silicon and Intel, under -Werror (not linked: no SDK here)"
 		MACI="$(zig cc -target aarch64-macos -E -I"$OUT/stub" -I"$OUT" -I"$HERE" -I"$ROOT/src" -I"$MH" "$HERE/host_sdl.c" 2>/dev/null)"
 		LINI="$(${CC:-gcc} -E -I"$OUT/stub" -I"$OUT" -I"$HERE" -I"$ROOT/src" $(pkg-config --cflags sdl2) "$HERE/host_sdl.c")"
 		if grep -q 'KMOD_CTRL | KMOD_GUI' <<<"$MACI" && ! grep -q 'KMOD_CTRL | KMOD_GUI' <<<"$LINI"; then

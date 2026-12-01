@@ -44,19 +44,14 @@
  * one whisker was written for, which is a host's job (§2.8).
  */
 #include "host.h"
+#include "net.h"                         /* POSIX or Winsock (§5au step 2) */
 
-#include <arpa/inet.h>
-#include <netdb.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/time.h>
-#include <unistd.h>
 
 /* Slots below WH_SEATS hold event streams, and a stream's slot is its seat
    (§5ab); the rest are for the short requests -- a POST, the page -- so
@@ -339,7 +334,7 @@ static int send_str(int fd, const char *t) { return send_all(fd, t, (int)strlen(
 static int send_all(int fd, const char *b, int n)
 {
 	while (n > 0) {
-		ssize_t k = send(fd, b, (size_t)n, MSG_NOSIGNAL);
+		int k = (int)send(fd, b, n, MSG_NOSIGNAL);
 		if (k <= 0) return -1;
 		b += k; n -= (int)k;
 	}
@@ -355,7 +350,7 @@ static void drop(int i)
 		e.seat = i;
 		push(&e);
 	}
-	close(S.c[i].fd);
+	net_close(S.c[i].fd);
 	S.c[i].fd = -1;
 	S.c[i].sub = 0;
 	S.c[i].got = 0;
@@ -741,7 +736,7 @@ static void respond(int i)
 /* Accept, read, answer: everything the network has for us, waiting up to ms. */
 static void service(int ms)
 {
-	struct pollfd p[MAXC + 1];
+	net_pollfd p[MAXC + 1];
 	int n = 0, idx[MAXC + 1];
 
 	/* a seat not heard from in six seconds has gone (§5ab step 2): a
@@ -788,9 +783,9 @@ static void service(int ms)
 					   poll below finishes it (fourth read) */
 					for (a = ai; a != 0 && fd < 0; a = a->ai_next) {
 						fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-						if (fd >= 0) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-						if (fd >= 0 && connect(fd, a->ai_addr, a->ai_addrlen) != 0 && errno != EINPROGRESS) {
-							close(fd); fd = -1;
+						if (fd >= 0) net_nonblock(fd, 1);
+						if (fd >= 0 && connect(fd, a->ai_addr, (int)a->ai_addrlen) != 0 && !net_pending()) {
+							net_close(fd); fd = -1;
 						}
 					}
 					freeaddrinfo(ai);
@@ -798,14 +793,13 @@ static void service(int ms)
 			}
 			for (i = WH_SEATS; fd >= 0 && i < MAXC && S.c[i].fd >= 0; i++) ;
 			if (fd >= 0 && i < MAXC) {          /* the screen speaks first: its WHISKER line */
-				struct timeval tv = { 1, 0 };
 				int one = 1;
-				setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-				setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);   /* a half-open one ends */
+				net_sndtimeo(fd, 1000);
+				setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (const void *)&one, sizeof one);   /* a half-open one ends */
 				S.c[i].fd = fd; S.c[i].sub = 0; S.c[i].got = 0; S.c[i].dialled = 1;
 				S.c[i].caps = -1; S.c[i].duplex = 0; S.c[i].who[0] = '\0';
 				S.c[i].connecting = 1; S.c[i].skip = 0; S.c[i].last = now_ms();
-			} else if (fd >= 0) close(fd);
+			} else if (fd >= 0) net_close(fd);
 		}
 	}
 	p[n].fd = S.lfd; p[n].events = POLLIN; idx[n] = -1; n++;
@@ -817,17 +811,16 @@ static void service(int ms)
 			               (S.c[i].duplex && (S.qt - S.qh + 64) % 64 >= 48)) ? 0 : POLLIN;
 			idx[n] = i; n++;
 		}
-	if (poll(p, (nfds_t)n, ms) <= 0) return;
+	if (net_poll(p, n, ms) <= 0) return;
 
 	if (p[0].revents & POLLIN) {
-		int fd = accept(S.lfd, 0, 0);
+		int fd = (int)accept(S.lfd, 0, 0);
 		if (fd >= 0) {
-			struct timeval tv = { 1, 0 };
 			int i;
-			setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+			net_sndtimeo(fd, 1000);
 			/* a new request starts above the seats; a stream moves down */
 			for (i = WH_SEATS; i < MAXC && S.c[i].fd >= 0; i++) ;
-			if (i == MAXC) close(fd);
+			if (i == MAXC) net_close(fd);
 			else {
 				S.c[i].fd = fd; S.c[i].sub = 0; S.c[i].got = 0; S.c[i].caps = -1; S.c[i].duplex = 0; S.c[i].dialled = 0;
 				S.c[i].who[0] = '\0'; S.c[i].skip = 0; S.c[i].connecting = 0; S.c[i].last = now_ms();
@@ -837,20 +830,20 @@ static void service(int ms)
 	for (int k = 1; k < n; k++) {
 		int i = idx[k];
 		client_t *c = &S.c[i];
-		ssize_t r;
+		int r;
 		if (c->connecting) {                   /* the dial answered, or failed */
 			int err = 0;
 			socklen_t el = sizeof err;
 			if (!(p[k].revents & (POLLOUT | POLLHUP | POLLERR))) continue;
-			if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err != 0) { drop(i); continue; }
-			fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) & ~O_NONBLOCK);
+			if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, (void *)&err, &el) != 0 || err != 0) { drop(i); continue; }
+			net_nonblock(c->fd, 0);
 			c->connecting = 0;
 			c->last = now_ms();
 			continue;
 		}
 		if (!(p[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
 		if (c->got >= (int)sizeof c->req - 1) { drop(i); continue; }   /* full, and hung up */
-		r = recv(c->fd, c->req + c->got, sizeof c->req - 1 - (size_t)c->got, 0);
+		r = (int)recv(c->fd, c->req + c->got, (int)(sizeof c->req - 1 - (size_t)c->got), 0);
 		if (r <= 0) { drop(i); continue; }
 		if (!c->sub) c->last = now_ms();
 		if (c->sub && !c->duplex) continue;  /* a stream's screen says nothing more on it */
@@ -896,9 +889,17 @@ int wh_open(int w, int h, int scale, const char *title)
 	memset(&S, 0, sizeof S);
 	for (int i = 0; i < MAXC; i++) S.c[i].fd = -1;
 	S.w = w; S.h = h;
-	S.lfd = socket(AF_INET, SOCK_STREAM, 0);
+	if (net_start() != 0) { fprintf(stderr, "whisker-web: no sockets\n"); return -1; }
+	S.lfd = (int)socket(AF_INET, SOCK_STREAM, 0);
 	if (S.lfd < 0) { perror("whisker-web: socket"); return -1; }
+#ifdef _WIN32
+	/* Windows' SO_REUSEADDR lets another program take the port from under
+	   us; what POSIX's means -- a restart rebinds at once -- is the default
+	   there, and this keeps the port ours (§5au) */
+	setsockopt(S.lfd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const void *)&one, sizeof one);
+#else
 	setsockopt(S.lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#endif
 	memset(&a, 0, sizeof a);
 	a.sin_family = AF_INET;
 	/* this machine only, unless told (§5al, D25): plain HTTP carries no
@@ -928,13 +929,10 @@ int wh_open(int w, int h, int scale, const char *title)
 		if (ok) snprintf(S.key, sizeof S.key, "%s", k);
 		else if (a.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
 			unsigned char r[16];
-			FILE *u = fopen("/dev/urandom", "rb");
-			if (u == NULL || fread(r, 1, sizeof r, u) != sizeof r) {
+			if (net_random(r, sizeof r) != 0) {
 				fprintf(stderr, "whisker-web: no random key, so not listening on the network\n");
-				if (u) fclose(u);
 				return -1;
 			}
-			fclose(u);
 			for (int j = 0; j < 16; j++) snprintf(S.key + 2 * j, 3, "%02x", r[j]);
 		}
 	}
@@ -1193,7 +1191,7 @@ void wh_close(void)
 {
 	if (!S.open) return;
 	for (int i = 0; i < MAXC; i++) if (S.c[i].fd >= 0) drop(i);
-	close(S.lfd);
+	net_close(S.lfd);
 	free(S.doc); free(S.log);
 	for (int i = 0; i < WH_SEATS; i++) free(S.clip[i]);
 	S.open = 0;

@@ -484,8 +484,13 @@ directly**.
   `SDL2.dll`) and **compiles them for both Macs** with `zig cc`. **Under
   Wine** (installed 2026-12-01) `selftest.exe` passes Linux's 63 checks
   and the editor opens `café.bas` (not without the manifest); real
-  Windows is Matthew's VM, and no Mac has run it. Steps 2–4: Winsock for the client and
-  the browser host, `--ssh` on Windows, bundles and high DPI.
+  Windows is Matthew's VM, and no Mac has run it. **Step 2**
+  (2026-12-01): the browser host and `whisker-client` on **Winsock**
+  (`host/linux/net.h`: `closesocket`, `WSAEWOULDBLOCK`, a DWORD send
+  timeout, `SO_EXCLUSIVEADDRUSE`, `BCryptGenRandom`); places in
+  `%APPDATA%`, written binary everywhere. **Under Wine, Windows'
+  programs pass `form.py`, `review4.py`, `keys.py`, `review5.py`** (66). Steps 3–4: `--ssh` on Windows, bundles and
+  high DPI.
   **Hold a tool's output before `grep -q`** under `pipefail`.
 - **§5at — a desktop font beyond ASCII** (2026-11-20): the desktop
   window and `whisker-client` draw **3,042 characters past ASCII** —
@@ -645,7 +650,7 @@ twice; it needs over 11.7 KB). Design §9.4.
 `src/run.sh --module` is the whole of it: **1,464 checks**, including a step
 that builds every profile and switch under `-Werror`, the pixels through
 RV-9's own rasteriser, eighteen module builds with the double-link, and a person
-looking at the pictures. `host/linux/run.sh --test` adds 205 — every demo program started, built for Windows and compiled for macOS, and the desktop's font at the pixels — including the
+looking at the pictures. `host/linux/run.sh --test` adds 207 — every demo program started, built for Windows and compiled for macOS, and the desktop's font at the pixels — including the
 typing loop end to end, the real keyboard path, right-click and the clipboard; `--input` is the same loop with a person in it.
 `host/web/run.sh --test` adds 32 over HTTP, 19 in headless Chrome, 16 for
 the code editor (`code.mjs`) and 24 for the conference floor (`floor.mjs`), 14 for two people on it (`seats.mjs`),

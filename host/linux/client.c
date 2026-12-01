@@ -41,22 +41,29 @@
  */
 #include "host.h"
 #include "whisker.h"
+#include "net.h"                         /* POSIX or Winsock (§5au step 2) */
+#include "port.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#define O_NOFOLLOW 0                     /* no symbolic links to refuse in %APPDATA% */
+#define MKDIR(d) _mkdir(d)
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#define O_BINARY 0                       /* POSIX files are bytes already */
+#define MKDIR(d) mkdir((d), 0700)
+#endif
 
 #define CONNS 8
 #define BUF (1 << 20)
@@ -83,13 +90,38 @@ static FILE *mlog;
 
 static void on_term(int sig) { (void)sig; stop = 1; }
 
+/* A connection's reading and writing: on POSIX a socket or ssh's pipe,
+   both files; on Windows always a socket, which is not one (§5au). io_read
+   is -1 with io_later() for "nothing yet". */
+#ifdef _WIN32
+static int io_read(int fd, char *b, int n) { return recv((SOCKET)fd, b, n, 0); }
+static int io_write(int fd, const char *b, int n) { return send((SOCKET)fd, b, n, 0); }
+static int io_later(void) { return net_again(); }
+static void io_close(int fd) { net_close(fd); }
+#else
+static int io_read(int fd, char *b, int n) { return (int)read(fd, b, (size_t)n); }
+static int io_write(int fd, const char *b, int n) { return (int)write(fd, b, (size_t)n); }
+static int io_later(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
+static void io_close(int fd) { close(fd); }
+#endif
+
+/* ssh, when the connection was its pipes, ended */
+static void reap(pid_t ssh)
+{
+#ifdef _WIN32
+	(void)ssh;
+#else
+	if (ssh > 0) { kill(ssh, SIGTERM); waitpid(ssh, NULL, 0); }
+#endif
+}
+
 static int write_all(int fd, const char *b, int n)
 {
 	while (n > 0) {
-		ssize_t k = write(fd, b, (size_t)n);
+		int k = io_write(fd, b, n);
 		if (k < 0 && errno == EINTR) continue;
 		if (k <= 0) return -1;
-		b += k; n -= (int)k;
+		b += k; n -= k;
 	}
 	return 0;
 }
@@ -116,7 +148,11 @@ static conn_t *adopt(int rfd, int wfd, pid_t ssh)
 			if (c->b == NULL) return NULL;
 			c->live = 1; c->rfd = rfd; c->wfd = wfd; c->ssh = ssh; c->len = 0; c->seat = -1;
 			for (int n = 0; n < 8; n++) { c->rwin[n] = -1; c->pend[n].w = 0; c->pend[n].title[0] = '\0'; }
+#ifdef _WIN32
+			net_nonblock(rfd, 1);
+#else
 			fcntl(rfd, F_SETFL, fcntl(rfd, F_GETFL) | O_NONBLOCK);
+#endif
 			hello(c);
 			return c;
 		}
@@ -133,9 +169,9 @@ static void lose(conn_t *c)
 			if (c->rwin[n] != 0 || listening) wh_window_close(c->rwin[n]);
 			c->rwin[n] = -1;
 		}
-	close(c->rfd);
-	if (c->wfd != c->rfd) close(c->wfd);
-	if (c->ssh > 0) { kill(c->ssh, SIGTERM); waitpid(c->ssh, NULL, 0); }
+	io_close(c->rfd);
+	if (c->wfd != c->rfd) io_close(c->wfd);
+	reap(c->ssh);
 	c->live = 0;
 	if (listening) lobby();
 	else stop = 1;                          /* the one program: nothing left to show */
@@ -150,8 +186,8 @@ static int dial(void)
 	hints.ai_socktype = SOCK_STREAM;
 	if (getaddrinfo(host, port, &hints, &ai) != 0) return -1;
 	for (p = ai; p != NULL && fd < 0; p = p->ai_next) {
-		fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-		if (fd >= 0 && connect(fd, p->ai_addr, p->ai_addrlen) != 0) { close(fd); fd = -1; }
+		fd = (int)socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+		if (fd >= 0 && connect(fd, p->ai_addr, (int)p->ai_addrlen) != 0) { net_close(fd); fd = -1; }
 	}
 	freeaddrinfo(ai);
 	return fd;
@@ -160,6 +196,12 @@ static int dial(void)
 /* ssh -W: the program's loopback port, on this process's pipes. */
 static pid_t ssh_to(const char *target, int *rfd, int *wfd)
 {
+#ifdef _WIN32
+	(void)target; (void)rfd; (void)wfd;
+	fprintf(stderr, "whisker-client: --ssh is not on Windows yet (design §5au step 3); "
+	                "an ssh -L tunnel and the port work\n");
+	return -1;
+#else
 	int in[2], out[2];
 	pid_t pid;
 	if (pipe(in) != 0 || pipe(out) != 0) return -1;
@@ -182,6 +224,7 @@ static pid_t ssh_to(const char *target, int *rfd, int *wfd)
 	close(in[0]); close(out[1]);
 	*wfd = in[1]; *rfd = out[0];
 	return pid;
+#endif
 }
 
 static void unesc(char *t)
@@ -383,6 +426,11 @@ static int places_path(char *p, size_t cap, int make)
 {
 	const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
 	int n;
+#ifdef _WIN32
+	/* %APPDATA%, the user's own and no one else's by its folder's rights
+	   -- Windows has no mode 0600 to set (§5au) */
+	if (x == NULL || *x == '\0') x = getenv("APPDATA");
+#endif
 	if (x != NULL && *x != '\0') n = snprintf(p, cap, "%s/whisker", x);
 	else if (h != NULL && *h != '\0') n = snprintf(p, cap, "%s/.config/whisker", h);
 	else return -1;
@@ -391,8 +439,8 @@ static int places_path(char *p, size_t cap, int make)
 		char d[600];
 		snprintf(d, sizeof d, "%s", p);
 		for (char *q = d + 1; *q != '\0'; q++)
-			if (*q == '/') { *q = '\0'; mkdir(d, 0700); *q = '/'; }
-		mkdir(d, 0700);
+			if (*q == '/') { *q = '\0'; MKDIR(d); *q = '/'; }
+		MKDIR(d);
 	}
 	strcat(p, "/places");
 	return 0;
@@ -464,8 +512,13 @@ static int place_save(const char *name, char **w, int n)
 	snprintf(tmp, sizeof tmp, "%s.new", path);
 	/* made new, never one already there -- whose mode, or link, it would keep */
 	unlink(tmp);
-	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) < 0 || fchmod(fd, 0600) != 0 ||
-	    (out = fdopen(fd, "w")) == NULL) {
+	/* binary: the same bytes, "\n" a line, on every platform -- a places
+	   file copied between them reads the same (§5au) */
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_BINARY, 0600)) < 0 ||
+#ifndef _WIN32
+	    fchmod(fd, 0600) != 0 ||
+#endif
+	    (out = fdopen(fd, "wb")) == NULL) {
 		perror("whisker-client: places");
 		return -1;
 	}
@@ -484,7 +537,7 @@ static int place_save(const char *name, char **w, int n)
 	fputs(name, out);
 	for (int i = 0; i < n; i++) { fputc(' ', out); fputs(w[i], out); }
 	fputc('\n', out);
-	if (fclose(out) != 0 || rename(tmp, path) != 0) { perror("whisker-client: places"); return -1; }
+	if (fclose(out) != 0 || wh_replace(tmp, path) != 0) { perror("whisker-client: places"); return -1; }
 	return 0;
 }
 
@@ -576,16 +629,23 @@ int main(int argc0, char **argv0)
 	if (getenv("WHISKER_CLIENT_LOG") != NULL) mlog = fopen(getenv("WHISKER_CLIENT_LOG"), "a");
 	signal(SIGTERM, on_term);
 	signal(SIGINT, on_term);
+	if (net_start() != 0) { fprintf(stderr, "whisker-client: no sockets\n"); return 1; }
+#ifndef _WIN32
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGUSR1, SIG_IGN);   /* a test's screenshot asked before the window opens: not
 	                               a kill (its default) -- the window's own handler takes over */
 	if (script) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+#endif
 
 	if (listening) {
 		struct sockaddr_in sa;
 		int one = 1;
-		lfd = socket(AF_INET, SOCK_STREAM, 0);
+		lfd = (int)socket(AF_INET, SOCK_STREAM, 0);
+#ifdef _WIN32
+		setsockopt(lfd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const void *)&one, sizeof one);   /* see host_web.c */
+#else
 		setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#endif
 		memset(&sa, 0, sizeof sa);
 		sa.sin_family = AF_INET;
 		sa.sin_port = htons((uint16_t)atoi(port));
@@ -614,26 +674,32 @@ int main(int argc0, char **argv0)
 	}
 
 	while (!stop) {
-		struct pollfd pf[CONNS + 2];
+		net_pollfd pf[CONNS + 2];
 		int np = 0, which[CONNS + 2];
 		for (int i = 0; i < CONNS; i++)
 			if (conn[i].live) { pf[np].fd = conn[i].rfd; pf[np].events = POLLIN; which[np++] = i; }
 		if (lfd >= 0) { pf[np].fd = lfd; pf[np].events = POLLIN; which[np++] = -1; }
+#ifdef _WIN32
+		/* WSAPoll takes sockets only: a script's stdin is looked at below,
+		   and with no socket at all the wait is a sleep */
+		if (np > 0) net_poll(pf, np, opened ? 10 : 100); else Sleep(opened ? 10 : 100);
+#else
 		if (script) { pf[np].fd = 0; pf[np].events = POLLIN; which[np++] = -2; }
-		poll(pf, (nfds_t)np, opened ? 10 : 100);
+		net_poll(pf, np, opened ? 10 : 100);
+#endif
 
 		for (int k = 0; k < np; k++) {
 			if (!(pf[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
 			if (which[k] == -1) {                   /* a program dialling this display */
-				int fd = accept(lfd, NULL, NULL);
-				if (fd >= 0 && adopt(fd, fd, 0) == NULL) close(fd);
+				int fd = (int)accept(lfd, NULL, NULL);
+				if (fd >= 0 && adopt(fd, fd, 0) == NULL) net_close(fd);
 				if (fd >= 0) lobby();
 			} else if (which[k] >= 0) {             /* a program's lines */
 				conn_t *c = &conn[which[k]];
 				for (;;) {
-					ssize_t r = read(c->rfd, c->b + c->len, (size_t)(BUF - 1 - c->len));
+					int r = io_read(c->rfd, c->b + c->len, BUF - 1 - c->len);
 					char *nl, *p;
-					if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) {
+					if (r == 0 || (r < 0 && !io_later())) {
 						fprintf(stderr, "whisker-client: a program went away\n");
 						lose(c);
 						break;
@@ -670,8 +736,18 @@ int main(int argc0, char **argv0)
 		if (script) {
 			static char in[4096];
 			static int il = 0;
-			ssize_t r = read(0, in + il, sizeof in - 1 - (size_t)il);
-			if (r > 0) il += (int)r;
+			int r = -1;
+#ifdef _WIN32
+			/* a pipe from the test, looked into rather than waited on */
+			DWORD avail = 0, got = 0;
+			HANDLE h0 = GetStdHandle(STD_INPUT_HANDLE);
+			if (PeekNamedPipe(h0, NULL, 0, NULL, &avail, NULL) && avail > 0 &&
+			    ReadFile(h0, in + il, (DWORD)(sizeof in - 1 - (size_t)il) < avail ?
+			             (DWORD)(sizeof in - 1 - (size_t)il) : avail, &got, NULL)) r = (int)got;
+#else
+			r = (int)read(0, in + il, sizeof in - 1 - (size_t)il);
+#endif
+			if (r > 0) il += r;
 			in[il] = '\0';
 			for (char *nl; (nl = strchr(in, '\n')) != NULL; ) {
 				*nl = '\0';
@@ -691,9 +767,9 @@ int main(int argc0, char **argv0)
 	}
 	for (int i = 0; i < CONNS; i++)                 /* detached: the programs go on */
 		if (conn[i].live) {
-			close(conn[i].rfd);
-			if (conn[i].wfd != conn[i].rfd) close(conn[i].wfd);
-			if (conn[i].ssh > 0) { kill(conn[i].ssh, SIGTERM); waitpid(conn[i].ssh, NULL, 0); }
+			io_close(conn[i].rfd);
+			if (conn[i].wfd != conn[i].rfd) io_close(conn[i].wfd);
+			reap(conn[i].ssh);
 			conn[i].live = 0;
 		}
 	if (opened) wh_close();

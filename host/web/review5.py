@@ -240,9 +240,10 @@ try:
     until(lambda: os.path.exists(pl), 4)
     time.sleep(0.3)
     c4.send_signal(signal.SIGTERM)
-    ok(os.path.exists(pl) and (os.stat(pl).st_mode & 0o777) == 0o600,
-       "--save over a places.new left at 0644: the places file 0600 (%o)" %
-       (os.stat(pl).st_mode & 0o777 if os.path.exists(pl) else 0))
+    WINE = os.environ.get("WHISKER_WINE")       # Windows has no mode to set (§5au)
+    ok(os.path.exists(pl) and (WINE or (os.stat(pl).st_mode & 0o777) == 0o600),
+       "--save over a places.new left at 0644: the places file %s" %
+       ("there (Windows: no mode)" if WINE else "0600 (%o)" % (os.stat(pl).st_mode & 0o777 if os.path.exists(pl) else 0)))
     ok(text(pl) == b"office 127.0.0.1:1 --key TopSecretKey\n", "CONTROL: and the place saved in it")
 
     # ---- 6. a line longer than the reader's buffer ---------------------------

@@ -3632,6 +3632,44 @@ without the manifest, Windows hands the program the name in its old code
 page (`caf\xe9.bas`), which is not the file's. Two checks (203 → 205).
 **Still unrun**: real Windows (Matthew's VM, coming) and any Mac.
 
+**Step 2 — sockets** (2026-12-01): the browser host and
+`whisker-client` on Winsock. Matthew's Windows VM locked his machine the
+same day, so Wine is the only Windows here until he runs it again.
+
+- **`host/linux/net.h`**, beside `port.h`: a socket stays an `int` (as
+  portable programs of this kind keep one), and what the two say
+  differently is a call each — `net_start` (WSAStartup), `net_close`
+  (`closesocket`: a socket is not a file there), `net_nonblock`,
+  `net_pending` (a connect under way is `WSAEWOULDBLOCK`, not
+  `EINPROGRESS`), `net_again`, `net_sndtimeo` (**Windows takes a DWORD of
+  milliseconds, not a `struct timeval`** — passed one, it compiles and
+  sets a timeout of whatever the first bytes say), `net_poll` (`WSAPoll`),
+  `net_random` (`BCryptGenRandom`, not `/dev/urandom`).
+- **`SO_EXCLUSIVEADDRUSE`, not `SO_REUSEADDR`**, on Windows: there
+  `SO_REUSEADDR` lets another program bind the port out from under the
+  host, and what POSIX's means — rebinding at once after a restart — is
+  Windows' default.
+- **The client reads and writes a connection through `io_read`/`io_write`**:
+  `read`/`write` on POSIX, where a connection may be `ssh`'s pipes;
+  `recv`/`send` on Windows, where it is always a socket. `--ssh` there
+  says it is not yet (step 3), and names the tunnel that works.
+- **A test's stdin is looked into, not polled** on Windows
+  (`PeekNamedPipe`): `WSAPoll` takes sockets only.
+- **Saved places**: `%APPDATA%/whisker/places` (an `XDG_CONFIG_HOME` still
+  wins), no mode to set (the folder's rights are the user's), replaced
+  with `wh_replace`; and **written in binary everywhere** — under Wine the
+  first build wrote `\r\n`, and a places file should read the same
+  copied between machines. Read in text mode, so one edited by hand on
+  Windows still reads.
+
+**Checks**: the Linux suite (205 → 207) builds every program's browser
+host and the client for Windows under `-Werror`, compiles the browser host
+for both Macs, and **under Wine runs Windows' own browser host and client
+through `form.py`, `review4.py`, `keys.py` and `review5.py`** — the same
+66 checks the Linux programs pass, two of them told `WHISKER_WINE` so they
+check everything but a mode Windows does not have. `remote.py` and
+`duplex.py` stay Linux's: they are `ssh`, step 3.
+
 ## 5at. A desktop font beyond ASCII (2026-11-20), written with its prototype
 
 **Why.** The desktop window and `whisker-client` draw through RV-9's

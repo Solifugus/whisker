@@ -23,7 +23,12 @@ def ok(c, what):
 
 app = subprocess.Popen([BIN], env={**os.environ, 'WHISKER_PORT': str(PORT)},
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(0.5)
+for _ in range(100):                    # listening -- under Wine, ~0.75 s (§5au)
+    try:
+        socket.create_connection(('127.0.0.1', PORT), 0.2).close()
+        break
+    except OSError:
+        time.sleep(0.1)
 try:
     s = socket.create_connection(('127.0.0.1', PORT))
     s.sendall(b'GET /events HTTP/1.1\r\n\r\n')

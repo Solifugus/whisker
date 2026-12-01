@@ -244,9 +244,10 @@ try:
        "--save work, the address, a viewer and the key: saved, and connected")
     c4.send_signal(signal.SIGTERM)
     pl = os.path.join(tmp, "cfg", "whisker", "places")
-    ok(os.path.exists(pl) and (os.stat(pl).st_mode & 0o777) == 0o600 and
+    WINE = os.environ.get("WHISKER_WINE")       # Windows has no mode to set (§5au)
+    ok(os.path.exists(pl) and (WINE or (os.stat(pl).st_mode & 0o777) == 0o600) and
        text(pl) == "work 127.0.0.1:%d alice --key sesame-42\n" % P3,
-       "the places file: mode 0600, one line, the words as typed")
+       "the places file: %sone line, the words as typed" % ("" if WINE else "mode 0600, "))
     c5, log5, err5 = client(["work"], "byname")
     ok(until(lambda: re.search(r"^\d+ \d+ \d+ \d+ <svg", text(log5), re.M), 5) is not None,
        "whisker-client work: the same program, key and all")
