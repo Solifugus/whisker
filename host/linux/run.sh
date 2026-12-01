@@ -155,6 +155,17 @@ if [[ "${1:-}" == "--test" ]]; then
 			if SDL_VIDEODRIVER=dummy WINEDEBUG=-all wine "$WOUT/selftest.exe" >"$WOUT/selftest.out" 2>&1; then
 				echo "ok    selftest.exe passes under Wine ($(grep -c '^ok' "$WOUT/selftest.out") checks)"
 			else echo "FAIL  selftest.exe under Wine:"; grep FAIL "$WOUT/selftest.out" | head; exit 1; fi
+			# a file named in UTF-8: the manifest makes Windows hand it over
+			# as such (the control: built without it, the name arrives in
+			# the old code page, caf\xe9, and is not the file's)
+			x86_64-w64-mingw32-gcc -O2 -s -static -mwindows -o "$WOUT/nomanifest.exe" "$HERE/code.c" "$HERE/host_sdl.c" \
+				"$OUT/raster.c" "${FONT[@]}" "${WINC[@]}" "${WLIBS[@]}"
+			mkdir -p "$WOUT/files" && printf 'print "caf\xc3\xa9"\n' > "$WOUT/files/café.bas"
+			W1="$(cd "$WOUT/files" && SDL_VIDEODRIVER=dummy WINEDEBUG=-all timeout 4 wine ../whisker-code.exe café.bas 2>&1 | tr -d '\r')" || true
+			W0="$(cd "$WOUT/files" && SDL_VIDEODRIVER=dummy WINEDEBUG=-all timeout 4 wine ../nomanifest.exe café.bas 2>&1 | tr -d '\r')" || true
+			if grep -q 'opened café.bas' <<<"$W1" && ! grep -q 'opened café.bas' <<<"$W0"; then
+				echo "ok    whisker-code.exe opens café.bas under Wine (the control: without the manifest it cannot)"
+			else echo "FAIL  café.bas on Windows: [$W1] / control [$W0]"; exit 1; fi
 		else
 			echo "      no wine: the Windows programs were built, not run"
 		fi

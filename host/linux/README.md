@@ -66,7 +66,8 @@ wherever SDL does.
   RV-9 checked out side by side (or `RV9=` naming RV-9), then `./run.sh
   --code` as here. Cmd is Ctrl (Cmd-S saves); Option types, as a Mac's does.
 
-Neither has been run yet — this machine has no Wine and no Mac.
+With `wine` installed, `--test` also runs `selftest.exe` and opens a file
+named `café.bas` in the Windows editor. Real Windows and macOS: not yet run.
 
 ## What the self test checks
 

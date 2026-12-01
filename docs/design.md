@@ -3622,10 +3622,15 @@ for Windows under `-Werror`; `whisker-code.exe` imports no `SDL2.dll`
 (a build without `-static` does); it carries the UTF-8 manifest (one
 built without does not); ten files compile for Apple silicon and Intel
 Macs under `-Werror`; Cmd is Ctrl in the Mac's preprocessed host and
-not in Linux's. **Not run**: no Wine and no Mac here. **Unverified**:
-that the old `msvcrt.dll` MinGW links against honours the manifest's
-UTF-8 in `fopen` (the newer UCRT certainly does) — a file named
-`café.bas`, opened on Windows, will say.
+not in Linux's.
+
+**Run under Wine** (2026-12-01, Matthew installed Wine 10.0): the
+Windows `selftest.exe` passes **the same 63 checks as Linux's, line for
+line**, and `whisker-code.exe` **opens `café.bas`** — the old
+`msvcrt.dll` does honour the manifest's UTF-8 there. The control: built
+without the manifest, Windows hands the program the name in its old code
+page (`caf\xe9.bas`), which is not the file's. Two checks (203 → 205).
+**Still unrun**: real Windows (Matthew's VM, coming) and any Mac.
 
 ## 5at. A desktop font beyond ASCII (2026-11-20), written with its prototype
 
